@@ -10,6 +10,7 @@ import {
   isCreativeStatementNone,
   resolveSphCreativeStatementLabel,
 } from "../../../shared/creativeStatement.js";
+import { clickWithSphNotice } from "./sphPublishNotice.js";
 import { attachSphVideoLink } from "./sphLink.js";
 import { markNativeScheduleSubmitting } from "../nativeScheduleGuard.js";
 import {
@@ -537,11 +538,13 @@ async function readVisibleSphDialogTexts(page) {
 }
 
 async function clickSphPublishButton(page) {
-  await clickSphShadow(page, ".form-btns>div:last-child button", {
-    timeout: WAIT_SELECTOR_APPEAR_MS,
-    label: "视频号发布按钮",
-  });
-  await page.waitForTimeout(1000);
+  const selector = ".form-btns>div:last-child button";
+  await clickWithSphNotice(page, selector, () =>
+    clickSphShadow(page, selector, {
+      timeout: WAIT_SELECTOR_APPEAR_MS,
+      label: "视频号发布按钮",
+    })
+  );
 }
 
 async function waitSphUploadProcessing(page) {
@@ -823,7 +826,7 @@ async function publishSphVideo(page, data, window, event, native = null) {
     if (isDraftMode) await clickSphDraftButton(page);
     else await clickSphPublishButton(page);
     console.log(
-      isDraftMode ? "✅ 视频号视频已保存草稿" : "✅ 视频号视频上传成功"
+      isDraftMode ? "✅ 视频号视频已保存草稿" : "[sph] 已点击发表，等待平台回执"
     );
     // 视频号存草稿不跳转，成功 toast 文案固定为「已保存」（e2e 截图实证），
     // 但渲染位置在 wujie 影子树/内部容器里且类名未知——点击后 6 秒内用
