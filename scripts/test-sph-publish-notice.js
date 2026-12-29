@@ -29,6 +29,7 @@ function fixture(mode) {
   const send = root.querySelector("#send");
   const clicks = { publish: 0, ack: 0, draft: 0 };
   window.counts = clicks;
+  window.testWatcher = { handledCount: mode === "old-notice" ? 1 : 0 };
   root.querySelector("button").onclick = () => clicks.draft++;
   function receipt() {
     const signal = document.createElement("div");
@@ -47,6 +48,13 @@ function fixture(mode) {
     if (mode === "offscreen") el.style.transform = "translateX(-5000px)";
     if (mode === "other") el.querySelector("h2").textContent = "声明原创";
     if (mode === "wording") el.querySelector("h2").textContent = "注意事项";
+    if (mode === "new-title") el.querySelector("h2").textContent = "以下事项需注意";
+    if (mode === "verify") el.childNodes[1].textContent = "真人出镜需要用出镜人形象完成验证";
+    if (mode === "not-real") el.childNodes[1].textContent = "检测到不是真人出镜";
+    if (mode === "consent-link") el.insertAdjacentHTML("beforeend", '<span tabindex="0" role="switch">查看明细</span>');
+    if (mode === "promise") el.append("请先勾选确认");
+    if (mode === "face") el.childNodes[1].textContent = "检测到真人出镜，请先刷脸";
+    if (mode === "identity") el.append("请先实名认证");
     if (mode === "wrong-subject") el.childNodes[1].textContent = "版权提醒";
     if (mode === "consent") el.append("已阅读并同意协议");
     if (mode === "extra-link") el.insertAdjacentHTML("beforeend", '<a href="#else">其他操作</a>');
@@ -79,6 +87,46 @@ function fixture(mode) {
       if (mode === "navigate") location.hash = "done";
       if (mode === "second-dialog") dialog();
       if (mode === "success") receipt();
+      if (mode === "upstream") window.testWatcher.handledCount++;
+      if (mode === "wrapped-toast") {
+        const wrap = document.createElement("div");
+        wrap.innerHTML = '<div role="alert">已提交</div>';
+        document.body.appendChild(wrap);
+        wrap.remove();
+      }
+      if (mode === "flash-title") {
+        const msg = receipt();
+        msg.firstChild.data = "";
+      }
+      if (mode === "flash-text") {
+        const msg = receipt();
+        msg.textContent = "";
+      }
+      if (mode === "brief-busy") {
+        send.setAttribute("aria-busy", "true");
+        send.removeAttribute("aria-busy");
+      }
+      if (mode === "flash-loading") {
+        send.classList.add("is-loading");
+        send.classList.remove("is-loading");
+      }
+      if (mode === "flash-label") {
+        send.textContent = "提交中";
+        send.textContent = "发表";
+      }
+      if (mode === "failure") {
+        const error = document.createElement("span");
+        error.setAttribute("role", "alert");
+        error.textContent = "发布失败";
+        root.appendChild(error);
+      }
+      if (mode === "slow-response") setTimeout(receipt, 810);
+      if (mode === "brief-dialog") {
+        const aside = document.createElement("div");
+        aside.setAttribute("role", "dialog");
+        document.body.appendChild(aside);
+        aside.remove();
+      }
       if (mode === "same-tick") receipt().remove();
       if (mode === "label-changed") send.textContent = "执行别的操作";
       if (mode === "flash") setTimeout(() => {
@@ -119,14 +167,21 @@ function fixture(mode) {
     if (mode === "delayed") return setTimeout(dialog, 410);
     dialog();
     if (mode === "overlap") dialog();
+    if (mode === "outer-overlap") {
+      const outer = document.createElement("div");
+      outer.setAttribute("role", "dialog");
+      outer.textContent = "检查设置";
+      document.body.appendChild(outer);
+    }
   });
 }
 
-const retry = ["normal", "delayed", "slow-close", "role", "wording", "again"];
-const stop = ["none", "hidden", "transparent", "offscreen", "other", "wrong-subject",
+const retry = ["old-notice", "new-title", "normal", "delayed", "slow-close", "role", "wording", "again"];
+const stop = ["not-real", "consent-link", "promise", "verify", "face", "identity", "outer-overlap", "none", "hidden", "transparent", "offscreen", "other", "wrong-subject",
   "consent", "checkbox", "disabled", "aria", "other-action", "two-actions", "already-open",
   "success-first", "first-flash", "first-manual", "extra-link", "extra-role", "not-a-notice", "overlap", "covered-ack", "outer-covered-ack"];
-const ackOnly = ["stuck", "replaced", "new-root", "navigate", "second-dialog", "success",
+const ackOnly = ["flash-loading", "flash-label", "failure", "upstream", "wrapped-toast", "flash-title", "flash-text", "brief-busy", "slow-response", "brief-dialog",
+  "stuck", "replaced", "new-root", "navigate", "second-dialog", "success",
   "late-success", "flash", "outer-success", "manual-click", "disabled-form", "busy", "covered", "same-tick", "label-changed"];
 
 async function test(browser, mode) {
@@ -134,9 +189,14 @@ async function test(browser, mode) {
   try {
     await page.setOfflineMode(true);
     await page.evaluate(fixture, mode);
-    await clickWithSphNotice(page, selector, () => page.evaluate((sel) => {
-      document.querySelector("wujie-app").shadowRoot.querySelector(sel).click();
-    }, selector));
+    const watcher = await page.evaluateHandle(() => window.testWatcher);
+    try {
+      await clickWithSphNotice(page, selector, () => page.evaluate((sel) => {
+        document.querySelector("wujie-app").shadowRoot.querySelector(sel).click();
+      }, selector), watcher);
+    } finally {
+      await watcher.dispose();
+    }
     const observed = await page.evaluate(() => window.counts);
     assert.deepEqual(observed, {
       publish: retry.includes(mode) || ["manual-click", "first-manual"].includes(mode) ? 2 : 1, ack: stop.includes(mode) ? 0 : 1, draft: 0,

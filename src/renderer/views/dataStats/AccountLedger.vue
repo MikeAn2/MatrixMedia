@@ -22,7 +22,10 @@
       <div v-if="!selected" class="metrics">
         <div v-for="card in cards" :key="card.label" class="metric">
           <div class="metric-label"><i :class="card.icon" />{{ card.label }}</div>
-          <strong>{{ number(card.value) }}</strong>
+          <div class="metric-value">
+            <strong>{{ number(card.value) }}</strong>
+            <ledger-change v-if="card.change" v-bind="card.change" />
+          </div>
           <small>{{ card.caption }}</small>
         </div>
       </div>
@@ -73,10 +76,17 @@
                   </template>
                   <template v-else-if="key === 'status'">
                     <span v-if="syncing && syncTask.runningId === row.accountId" class="badge ok">同步中</span>
+                    <button v-else-if="row.issue" type="button" class="badge issue-link" :class="statusClass(row.status)"
+                      :title="row.status === '部分成功' ? '点击查看数据缺失详情' : '点击查看失败原因'"
+                      aria-haspopup="dialog" @click.stop="issueRow = row">{{ row.status }}</button>
                     <span v-else class="badge" :class="statusClass(row.status)" :title="row.hint">{{ row.status }}</span>
                   </template>
+                  <ledger-work-title v-else-if="key === 'title'" :work="row" />
                   <template v-else-if="kind === 'number'">
-                    {{ number(row[key]) }}
+                    <span class="cell-value">{{ number(row[key]) }}<ledger-change
+                      v-if="row.previous && row.previous[key] != null && row.previous[key] !== row[key]"
+                      :previous="row.previous[key]" :current="row[key]"
+                      :from="row.previousAt" :to="row.lastSuccessAt || row.updatedAt" /></span>
                     <small v-if="row[key + 'Scope']">
                       {{ row[key + 'Scope'] }} · {{ row[key + 'Source'] }}
                     </small>
@@ -118,11 +128,16 @@
         </footer>
       </div>
     </template>
+    <ledger-issue-dialog v-if="issueRow" :row="issueRow" :busy="syncing || loading"
+      @close="issueRow = null" @retry="retryIssue" />
   </section>
 </template>
 
 <script>
 import statsSyncPage from "./statsSyncPage";
+import LedgerIssueDialog from "./components/LedgerIssueDialog.vue";
+import LedgerChange from "./components/LedgerChange.vue";
+import LedgerWorkTitle from "./components/LedgerWorkTitle.vue";
 import { PT_ICONS } from "./ptIcons";
 import {
   getLedgerAccounts, getLedgerWorks, exportLedger, openLedgerLink,
@@ -134,10 +149,11 @@ import {
 const formatter = new Intl.NumberFormat("zh-CN");
 export default {
   name: "AccountLedger",
+  components: { LedgerIssueDialog, LedgerChange, LedgerWorkTitle },
   mixins: [statsSyncPage],
   data() {
     return {
-      accounts: [], selected: null, works: [], keyword: "", workQuery: "", platform: "",
+      accounts: [], selected: null, issueRow: null, works: [], keyword: "", workQuery: "", platform: "",
       loading: false, saving: false, error: "", requestId: 0, icons: PT_ICONS,
       accountOrder: {}, workOrder: {}, pageSize: 25, page: 1, savedPage: 1,
     };
@@ -162,13 +178,14 @@ export default {
     },
     visible() { return this.sorted.slice((this.page - 1) * this.pageSize, this.page * this.pageSize); },
     cards() {
-      const t = ledgerTotals(this.filtered);
-      const coverage = count => "有效账号 " + count + " / " + t.accounts;
+      const t = ledgerTotals(this.filtered, this.accounts);
+      const coverage = total => "有效账号 " + total.covered + " / " + t.accounts +
+        (total.change ? " · 本批可比 " + total.change.count : "");
       return [
         { label: "账号总数", value: t.accounts, caption: "跨分组去重", icon: "el-icon-user" },
         { label: "覆盖平台数", value: t.platforms, caption: "当前筛选范围", icon: "el-icon-connection" },
-        { label: "累计阅读 / 播放", value: t.plays.value, caption: coverage(t.plays.covered), icon: "el-icon-video-play" },
-        { label: "累计评论", value: t.comments.value, caption: coverage(t.comments.covered), icon: "el-icon-chat-dot-round" },
+        { label: "累计阅读 / 播放", ...t.plays, caption: coverage(t.plays), icon: "el-icon-video-play" },
+        { label: "累计评论", ...t.comments, caption: coverage(t.comments), icon: "el-icon-chat-dot-round" },
       ];
     },
     empty() {
@@ -190,10 +207,18 @@ export default {
     this.$root.$on("ledger:account-added", this.accountAdded);
   },
   deactivated() {
+    this.issueRow = null;
     this.$root.$off("ledger:account-added", this.accountAdded);
     this.requestId++;
   },
   methods: {
+    retryIssue() {
+      if (this.syncing || this.loading || !this.issueRow) return;
+      const row = this.accounts.find(item => item.accountId === this.issueRow.accountId);
+      this.issueRow = null;
+      if (row?.canSync) return this.sync([row]);
+      return this.refresh();
+    },
     accountAdded() {
       this.back();
       this.resetFilters();
@@ -219,6 +244,7 @@ export default {
     },
     async updateLedgerRow({ accountId, row }) {
       if (!row || row.accountId !== accountId) return;
+      if (this.issueRow?.accountId === accountId) this.issueRow = null;
       this.accounts = this.accounts.map(item => item.accountId === accountId ? row : item);
       if (this.selected?.accountId !== accountId) return;
       this.selected = row;
@@ -240,6 +266,12 @@ export default {
         const accounts = snapshot || await getLedgerAccounts();
         if (id !== this.requestId) return;
         this.accounts = accounts;
+        // 队列结束时保持用户正在阅读的同一次失败详情。
+        if (this.issueRow) {
+          const current = accounts.find(row => row.accountId === this.issueRow.accountId);
+          if (!current?.issue || current.status !== this.issueRow.status ||
+              current.issue.at !== this.issueRow.issue.at) this.issueRow = null;
+        }
         if (!this.platforms.includes(this.platform)) this.platform = "";
         if (this.selected) {
           const current = accounts.find(row => row.accountId === this.selected.accountId);
@@ -248,7 +280,10 @@ export default {
         }
         this.page = Math.min(this.page, Math.ceil(this.sorted.length / this.pageSize) || 1);
       } catch (err) {
-        if (id === this.requestId) this.error = "台账读取失败，请检查本地账号清单或统计注册表后刷新。";
+        if (id === this.requestId) {
+          this.issueRow = null;
+          this.error = "台账读取失败，请检查本地账号清单或统计注册表后刷新。";
+        }
       } finally {
         if (id === this.requestId) this.loading = false;
       }
