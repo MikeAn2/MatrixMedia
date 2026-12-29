@@ -27,7 +27,53 @@ buildSync({
   outfile,
   external: ["electron"],
 });
-const { verifySphPublishLanded, watchSphAppearanceNoticeInPage } = require(outfile);
+const { verifySphPublishLanded, watchSphAppearanceNoticeInPage, clickSphPublishButton } = require(outfile);
+
+// 首击返回值丢失不代表没有点到。只有明确未找到按钮才可以继续找。
+async function testPublishDelivery(mode, evaluateCount, clickCount) {
+  let evaluations = 0;
+  let clicks = 0;
+  let checks = 0;
+  let cleaned = 0;
+  let disposed = 0;
+  const button = {
+    getAttribute() { return null; },
+    scrollIntoView() {},
+    click() { clicks++; },
+  };
+  const shadowRoot = { querySelector: () => button };
+  const document = { querySelector: () => ({ shadowRoot }) };
+  const page = {
+    async evaluateHandle() {
+      return {
+        async evaluate(fn) {
+          return fn((dispose) => {
+            if (dispose) cleaned++;
+            else checks++;
+            return "stop";
+          });
+        },
+        async dispose() { disposed++; },
+      };
+    },
+    async evaluate(fn, arg) {
+      evaluations++;
+      if (evaluations === 1 && mode === "not-ready") return false;
+      if (evaluations === 1 && mode === "lost-before") throw new Error("lost before click");
+      const hit = require("node:vm").runInNewContext(`(${fn})(arg)`, { document, arg });
+      if (evaluations === 1 && mode === "empty-result") return undefined;
+      if (evaluations === 1 && mode === "lost-after") throw new Error("lost after click");
+      return hit;
+    },
+    async waitForTimeout() {},
+  };
+  await clickSphPublishButton(page);
+  assert.strictEqual(clicks, clickCount, mode + " clicks");
+  assert.strictEqual(evaluations, evaluateCount, mode + " evaluations");
+  assert.strictEqual(checks, mode.startsWith("lost") || mode === "empty-result" ? 0 : 1, mode + " checks");
+  assert.strictEqual(cleaned, 1, mode + " cleanup");
+  assert.strictEqual(disposed, 1, mode + " dispose");
+}
 
 // 像 Puppeteer 一样将函数单独注入，确保不依赖打包前的模块作用域。
 function testAppearanceNotice() {
@@ -108,6 +154,11 @@ function createPage({ rounds }) {
 
 (async () => {
   testAppearanceNotice();
+  await testPublishDelivery("lost-after", 1, 1);
+  await testPublishDelivery("lost-before", 1, 0);
+  await testPublishDelivery("empty-result", 1, 1);
+  await testPublishDelivery("not-ready", 2, 1);
+  await testPublishDelivery("normal", 1, 1);
   // 1. description 命中
   {
     const page = createPage({ rounds: [{ items: [workDesc("o1", "新作品标题", NOW)] }] });

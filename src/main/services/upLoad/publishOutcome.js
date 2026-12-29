@@ -441,6 +441,7 @@ export async function pollDraftVerdict(
  *   避免调用方自身的页面跳转被误读成「保存成功后跳转」的假证据
  * @param {object} [options.closeWindowData] 覆盖关窗判断用的数据
  * @param {number} [options.waitMs]
+ * @param {boolean} [options.requirePublishSignal] 发布后未收到成功信号且页面已销毁时也转人工核对
  * @param {() => Promise<{verified: boolean, evidence?: string, workId?: string, workUrl?: string}>} [options.verifyPublishOutcome]
  *   发布模式成功信号命中后的平台侧核验钩子（如抖音作品列表反查）：
  *   实证 url_changed/toast 信号可能为假（平台不受理也跳转），提供钩子时
@@ -461,6 +462,7 @@ export async function replyPublishOutcome({
   closeWindowData,
   waitMs = PUBLISH_NAVIGATE_WAIT_MS,
   verifyPublishOutcome,
+  requirePublishSignal = false,
 }) {
   // 草稿模式：先轮询页面信号校验保存结果，再决定回执（#42）。
   // 此前只要点击不抛错就一律 status:true，后台无草稿也回报成功。
@@ -548,8 +550,9 @@ export async function replyPublishOutcome({
     { textBefore }
   );
   const urlAfter = verdict.urlAfter;
-  // 读不到地址（窗口已关/页面销毁）时 abnormal 为 false，不误报异常
-  const abnormal = !verdict.ok && !!verdict.urlAfter;
+  // 默认保留旧行为。明确要求发布成功信号的平台，关闭页面也不能当作成功。
+  const signalMissing = requirePublishSignal && !verdict.ok && !urlAfter;
+  const abnormal = signalMissing || (!verdict.ok && !!urlAfter);
 
   // 成功信号命中后，平台侧核验（如抖音作品列表反查）：
   // 实证 url_changed/toast 可能为假成功（平台不受理也跳转），
@@ -589,7 +592,9 @@ export async function replyPublishOutcome({
     status: true,
     publishPageUrl: urlAfter,
     publishSignal: verdict.signal,
-    message: abnormal
+    message: signalMissing
+      ? "未收到发布成功信号且页面不可读，请先到作品列表核对，避免重复发布"
+      : abnormal
       ? `${PUBLISH_ABNORMAL_MESSAGE}${
           verdict.blockHint ? `；页面提示「${verdict.blockHint}」` : ""
         }`

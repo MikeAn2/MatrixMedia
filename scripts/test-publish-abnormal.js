@@ -143,6 +143,22 @@ function createSignalPage(urls, full, overlay) {
 
 (async () => {
   await testToutiaoDraft();
+
+  // 直接发表时断连且没有返回地址：视频号要求明确的发布信号，其他平台保留原行为。
+  for (const requirePublishSignal of [true, false]) {
+    const event = createEvent();
+    await replyPublishOutcome({
+      page: createTextPage([""], ""),
+      data: { pt: "视频号", closeWindowAfterPublish: false },
+      window: null, event, urlBefore: "https://example.org/edit", requirePublishSignal,
+    });
+    const payload = event.calls[0].payload;
+    assert.strictEqual(payload.status, true);
+    assert.strictEqual(Boolean(payload.needsAttention), requirePublishSignal);
+    assert.strictEqual(Boolean(payload.publishAbnormal), requirePublishSignal);
+    assert.strictEqual(Boolean(payload.publishVerified), false);
+    if (requirePublishSignal) assert.ok(payload.message.includes("未收到"));
+  }
   // 1. 地址未变化 → 发布异常
   {
     const page = createPage(["https://x.com/publish", "https://x.com/publish"]);

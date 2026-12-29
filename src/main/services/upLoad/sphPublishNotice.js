@@ -156,8 +156,9 @@ export function createSphNoticeCheckInPage(selector, watcher) {
 export async function clickWithSphNotice(page, selector, firstClick, notices) {
   const check = await page.evaluateHandle(createSphNoticeCheckInPage, selector, notices).catch(() => null);
   try {
-    await firstClick();
-    if (!check) {
+    const first = await firstClick();
+    if (first === null) console.warn("[sph] 发表点击结果未知，停止补点并等待平台回执");
+    if (first === null || !check) {
       await page.waitForTimeout(1000).catch(() => {});
       return;
     }

@@ -63,12 +63,13 @@ import {
  * @param {number} [options.interval] 轮询间隔，默认 400ms
  * @param {string} [options.label] 抛错时的业务名（如「视频号保存草稿按钮」）
  * @param {boolean} [options.focus] 点击后聚焦该元素（输入框用）
- * @returns {Promise<boolean>} 是否成功点击到节点
+ * @param {boolean} [options.stopOnUnknown] 发表动作可能已送达时停止轮询
+ * @returns {Promise<boolean|null>} true 已点击，false 未命中，null 无法确认是否送达
  */
 async function clickSphShadow(
   page,
   selector,
-  { timeout = 10000, interval = 400, label = "", focus = false } = {}
+  { timeout = 10000, interval = 400, label = "", focus = false, stopOnUnknown = false } = {}
 ) {
   const deadline = Date.now() + Math.max(timeout, 0);
   do {
@@ -96,10 +97,12 @@ async function clickSphShadow(
         { sel: selector, needFocus: focus }
       );
     } catch (_) {
-      // 页面跳转/执行上下文销毁时按未命中处理，下一轮再试
+      // 跳转或断连可能发生在 el.click() 之后。发表不能把返回值丢失当作未命中。
+      if (stopOnUnknown) return null;
       clicked = false;
     }
-    if (clicked) return true;
+    if (clicked === true) return true;
+    if (stopOnUnknown && clicked !== false) return null;
     if (Date.now() < deadline) {
       await page.waitForTimeout(interval).catch(() => {});
     }
@@ -614,12 +617,13 @@ async function readVisibleSphDialogTexts(page, notices) {
   }
 }
 
-async function clickSphPublishButton(page, notices) {
+export async function clickSphPublishButton(page, notices) {
   const selector = ".form-btns>div:last-child button";
   await clickWithSphNotice(page, selector, () =>
     clickSphShadow(page, selector, {
       timeout: WAIT_SELECTOR_APPEAR_MS,
       label: "视频号发布按钮",
+      stopOnUnknown: true,
     }), notices
   );
 }
@@ -925,7 +929,7 @@ async function completeSphVideo(page, data, window, event, native, notices) {
     if (isDraftMode) await clickSphDraftButton(page);
     else await clickSphPublishButton(page, notices);
     console.log(
-      isDraftMode ? "✅ 视频号视频已保存草稿" : "[sph] 已点击发表，等待平台回执"
+      isDraftMode ? "✅ 视频号视频已保存草稿" : "[sph] 已尝试发表，等待平台回执"
     );
     // 视频号存草稿不跳转，成功 toast 文案固定为「已保存」（e2e 截图实证），
     // 但渲染位置在 wujie 影子树/内部容器里且类名未知——点击后 6 秒内用
@@ -991,6 +995,8 @@ async function completeSphVideo(page, data, window, event, native, notices) {
       successMessage: isDraftMode ? "保存草稿成功" : "上传成功",
       extraPayload,
       draftVerdictOverride,
+      // 页面消失不能推断已经发布。缺少信号时交人工核对，避免重放整次上传。
+      requirePublishSignal: !isDraftMode,
       // 直接发布：与抖音同策略，成功信号命中后必须经作品列表核验
       verifyPublishOutcome: isDraftMode
         ? undefined
